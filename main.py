@@ -143,12 +143,18 @@ async def run_task1(
 
     # Upload to Google Sheets
     if not args.skip_google:
-        sheets = SheetsWriter(
-            credentials_path=settings.google_service_account_path,
-            advocate_email=settings.advocate_email or None,
-        )
-        sheet_url = sheets.write_lod(lod_entries, args.sheet_name)
-        print(f"\nLoD Google Sheet: {sheet_url}")
+        try:
+            sheets = SheetsWriter(
+                credentials_path=settings.google_service_account_path,
+                advocate_email=settings.advocate_email or None,
+            )
+            sheet_url = sheets.write_lod(lod_entries, args.sheet_name)
+            print(f"\nLoD Google Sheet: {sheet_url}")
+        except Exception as e:
+            logger.error("Google Sheets upload failed: %s", e)
+            print(f"\nGoogle Sheets upload failed: {e}")
+            print("Make sure the Google Sheets API is enabled in your Cloud Console.")
+            print(f"LoD saved locally to: {output_dir / 'lod.csv'}")
     else:
         print(f"\nLoD saved locally to: {output_dir / 'lod.csv'}")
 
@@ -176,13 +182,19 @@ async def run_task2(
 
     # Upload to Google Doc
     if not args.skip_google:
-        doc_title = args.doc_title or f"{args.sheet_name} - Grounds"
-        docs_writer = DocsWriter(
-            credentials_path=settings.google_service_account_path,
-            advocate_email=settings.advocate_email or None,
-        )
-        doc_url = docs_writer.write_grounds(grounds, doc_title)
-        print(f"\nGrounds Google Doc: {doc_url}")
+        try:
+            doc_title = args.doc_title or f"{args.sheet_name} - Grounds"
+            docs_writer = DocsWriter(
+                credentials_path=settings.google_service_account_path,
+                advocate_email=settings.advocate_email or None,
+            )
+            doc_url = docs_writer.write_grounds(grounds, doc_title)
+            print(f"\nGrounds Google Doc: {doc_url}")
+        except Exception as e:
+            logger.error("Google Docs upload failed: %s", e)
+            print(f"\nGoogle Docs upload failed: {e}")
+            print("Make sure the Google Docs API is enabled in your Cloud Console.")
+            print(f"Grounds saved locally to: {output_dir / 'grounds.txt'}")
     else:
         print(f"\nGrounds saved locally to: {output_dir / 'grounds.txt'}")
 

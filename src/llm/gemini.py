@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any, Optional
 
 from google import genai
@@ -14,6 +15,9 @@ logger = logging.getLogger(__name__)
 
 # Retryable error codes from Gemini
 _RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+
+# Generous output token limit to prevent truncation on large JSON responses
+_MAX_OUTPUT_TOKENS = 65536
 
 
 class GeminiClient:
@@ -126,14 +130,74 @@ class GeminiClient:
                 "response_mime_type": "application/json",
                 "response_json_schema": response_schema,
                 "temperature": 0.1,
+                "max_output_tokens": _MAX_OUTPUT_TOKENS,
             },
         )
 
         actual_tokens = response.usage_metadata.total_token_count
         self.rate_limiter.record_usage(actual_tokens)
-        logger.info("Gemini response: %d actual tokens", actual_tokens)
 
-        return json.loads(response.text)
+        # Check for truncation
+        finish_reason = None
+        if response.candidates:
+            finish_reason = response.candidates[0].finish_reason
+        logger.info(
+            "Gemini response: %d actual tokens, finish_reason=%s",
+            actual_tokens,
+            finish_reason,
+        )
+        if finish_reason and "MAX_TOKENS" in str(finish_reason):
+            logger.warning("Response was truncated due to max_output_tokens limit!")
+
+        raw_text = response.text
+        try:
+            return json.loads(raw_text)
+        except json.JSONDecodeError as e:
+            logger.warning("JSON decode failed: %s. Attempting repair...", e)
+            repaired = self._repair_truncated_json(raw_text)
+            return json.loads(repaired)
+
+    @staticmethod
+    def _repair_truncated_json(text: str) -> str:
+        """Attempt to repair truncated JSON from a cut-off response.
+
+        Strategy: The response is typically {"entries": [...], "total_entries": N}
+        If it's truncated mid-entry, close the current string/object/array.
+        """
+        text = text.rstrip()
+
+        # Try closing open structures from the end
+        # Count unclosed brackets
+        open_braces = text.count("{") - text.count("}")
+        open_brackets = text.count("[") - text.count("]")
+
+        # If we're inside a string, close it first
+        # Count unescaped quotes
+        in_string = False
+        i = 0
+        while i < len(text):
+            if text[i] == "\\" and in_string:
+                i += 2
+                continue
+            if text[i] == '"':
+                in_string = not in_string
+            i += 1
+
+        if in_string:
+            text += '..."'
+            # Recount after closing string
+            open_braces = text.count("{") - text.count("}")
+            open_brackets = text.count("[") - text.count("]")
+
+        # Remove trailing comma if present
+        text = re.sub(r",\s*$", "", text)
+
+        # Close brackets and braces
+        text += "]" * max(0, open_brackets)
+        text += "}" * max(0, open_braces)
+
+        logger.info("Repaired JSON: added closers. Length: %d chars", len(text))
+        return text
 
     async def generate_text(self, text: str, prompt: str) -> str:
         """Send text + prompt and get free-form text response."""
@@ -147,7 +211,10 @@ class GeminiClient:
         response = await self._call_with_retry(
             model=self.model,
             contents=[text, prompt],
-            config={"temperature": 0.1},
+            config={
+                "temperature": 0.1,
+                "max_output_tokens": _MAX_OUTPUT_TOKENS,
+            },
         )
 
         actual_tokens = response.usage_metadata.total_token_count
